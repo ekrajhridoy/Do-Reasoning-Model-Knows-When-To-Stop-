@@ -1,78 +1,66 @@
-"""Download English GSM8K (probe training) and MGSM en/bn/de (paired testing)."""
-import argparse, csv, io, json, random, urllib.request
+"""Build the pilot sets from your three GSM8K CSV files.
+
+train_en        English training problems for the probe (from train.csv)
+test_bn         Bangla problems from train_bn.csv, never used in training
+test_en         the English originals of exactly those problems (from train.csv)
+test_enofficial problems from the official GSM8K test.csv
+"""
+import argparse, csv, json, random, sys
 from pathlib import Path
-from common import read_jsonl, to_number
-
-GSM_TRAIN = "https://raw.githubusercontent.com/openai/grade-school-math/master/grade_school_math/data/train.jsonl"
-MGSM = "https://raw.githubusercontent.com/google-research/url-nlp/main/mgsm/mgsm_{}.tsv"
-
-
-def fetch(url):
-    with urllib.request.urlopen(url, timeout=60) as r:
-        return r.read().decode("utf-8")
-
-
-def load_file(path):
-    """Read .csv, .tsv, .json or .jsonl into a list of dicts."""
-    if path.endswith((".csv", ".tsv")):
-        with open(path, encoding="utf-8-sig", newline="") as f:
-            return list(csv.DictReader(f, delimiter="\t" if path.endswith(".tsv") else ","))
-    if path.endswith(".json"):
-        with open(path, encoding="utf-8-sig") as f:
-            return json.load(f)
-    return read_jsonl(path)
-
-
-def pick(rows, wanted, candidates, path):
-    for name in [wanted] if wanted else candidates:
-        if name in rows[0]:
-            return name
-    raise SystemExit(f"{path}: column not found. Columns are {list(rows[0])}; set --q_col / --a_col.")
-
-
-def load_pairs(path, q_col=None, a_col=None):
-    rows = load_file(path)
-    q = pick(rows, q_col, ["question_bn", "bn_question", "question"], path)
-    ans = pick(rows, a_col, ["answer", "answer_bn", "gold"], path)
-    return [(r[q], r[ans]) for r in rows]
-
-
-def save(path, rows):
-    with open(path, "w", encoding="utf-8") as f:
-        f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
-    print(f"{path}: {len(rows)} problems")
-
+from common import to_number
 
 p = argparse.ArgumentParser()
+p.add_argument("--train_csv", default="raw/gsm8k train.csv")
+p.add_argument("--bn_csv", default="raw/gsm8k train_bn.csv")
+p.add_argument("--test_csv", default="raw/gsm8k test.csv")
 p.add_argument("--n_train", type=int, default=400)
 p.add_argument("--n_test", type=int, default=250)
-p.add_argument("--langs", nargs="+", default=["en", "bn", "de"])
-p.add_argument("--bn_file", help="your translations: .csv, .tsv, .json or .jsonl")
-p.add_argument("--en_file", help="English originals of the same problems (columns question,answer)")
-p.add_argument("--q_col", help="question column in --bn_file")
-p.add_argument("--a_col", help="answer column in --bn_file")
+p.add_argument("--n_official", type=int, default=250, help="0 skips test.csv")
+p.add_argument("--q_col", help="question column in the Bangla file")
+p.add_argument("--a_col", help="answer column in the Bangla file")
 p.add_argument("--seed", type=int, default=0)
 a = p.parse_args()
+csv.field_size_limit(10**7)
+
+
+def load(path, q_col=None, a_col=None):
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f))
+    cols = list(rows[0])
+    print(f"{path}: {len(rows)} rows, columns {cols}")
+    q = q_col or next((c for c in ["question_bn", "bn_question", "question"] if c in cols), None)
+    ans = a_col or next((c for c in ["answer_bn", "bn_answer", "answer"] if c in cols), None)
+    if q not in cols or ans not in cols:
+        sys.exit(f"Column not found in {path}. Set --q_col and --a_col.")
+    return [{"question": r[q].strip(), "gold": to_number(r[ans].split("####")[-1])} for r in rows]
+
+
+def save(name, rows):
+    with open(f"data/{name}.jsonl", "w", encoding="utf-8") as f:
+        f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+    print(f"data/{name}.jsonl: {len(rows)} problems")
+
+
+train, bn = load(a.train_csv), load(a.bn_csv, a.q_col, a.a_col)
+
+# Row i of the Bangla file must be a translation of row i of train.csv
+both = [i for i in range(min(len(train), len(bn))) if bn[i]["gold"] is not None]
+agree = sum(bn[i]["gold"] == train[i]["gold"] for i in both) / max(len(both), 1)
+print(f"Answers matching row by row: {agree:.1%}")
+if agree < 0.95:
+    sys.exit("The Bangla and English rows are not aligned. Do not continue; check the row order.")
+usable = [i for i in both if bn[i]["gold"] == train[i]["gold"] and bn[i]["question"]]
+
+rng = random.Random(a.seed)
+test_ids = sorted(rng.sample(usable, min(a.n_test, len(usable))))
+rest = [i for i in range(len(train)) if i not in set(test_ids) and train[i]["gold"] is not None]
+train_ids = rng.sample(rest, min(a.n_train, len(rest)))
+
 Path("data").mkdir(exist_ok=True)
-
-own_en = load_pairs(a.en_file) if a.en_file else None
-
-train = [json.loads(x) for x in fetch(GSM_TRAIN).splitlines() if x.strip()]
-if own_en:  # never train on a problem that is also in your test set
-    held_out = {" ".join(q.split()) for q, _ in own_en}
-    train = [r for r in train if " ".join(r["question"].split()) not in held_out]
-random.Random(a.seed).shuffle(train)
-save("data/train_en.jsonl", [{"id": i, "question": r["question"],
-                              "gold": to_number(r["answer"].split("####")[-1])}
-                             for i, r in enumerate(train[:a.n_train])])
-
-for lang in a.langs:
-    if lang == "bn" and a.bn_file:
-        pairs = load_pairs(a.bn_file, a.q_col, a.a_col)
-    elif lang == "en" and own_en:
-        pairs = own_en
-    else:
-        reader = csv.reader(io.StringIO(fetch(MGSM.format(lang))), delimiter="\t", quoting=csv.QUOTE_NONE)
-        pairs = [(row[0].strip('"'), row[1]) for row in reader if len(row) >= 2]
-    save(f"data/test_{lang}.jsonl", [{"id": i, "question": q, "gold": to_number(str(g).split("####")[-1])}
-                                     for i, (q, g) in enumerate(pairs[:a.n_test])])
+for old in Path("data").glob("*.jsonl"):  # only removes files made by this script
+    old.unlink()
+save("train_en", [{"id": i, **train[i]} for i in train_ids])
+save("test_en", [{"id": i, **train[i]} for i in test_ids])
+save("test_bn", [{"id": i, **bn[i]} for i in test_ids])
+if a.n_official:
+    save("test_enofficial", [{"id": i, **r} for i, r in enumerate(load(a.test_csv)[:a.n_official])])
