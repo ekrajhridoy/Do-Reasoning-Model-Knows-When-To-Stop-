@@ -6,9 +6,9 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from common import PROMPT_SUFFIX, read_jsonl, append_jsonl, final_answer, same, bangla_ratio
 
 p = argparse.ArgumentParser()
-p.add_argument("--model", default="deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B")
+p.add_argument("--model", default="Qwen/Qwen3-1.7B")
 p.add_argument("--batch_size", type=int, default=8)
-p.add_argument("--max_new_tokens", type=int, default=2048)
+p.add_argument("--max_new_tokens", type=int, default=4096)
 a = p.parse_args()
 
 tok = AutoTokenizer.from_pretrained(a.model)

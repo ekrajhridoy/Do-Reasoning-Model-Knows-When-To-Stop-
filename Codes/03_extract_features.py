@@ -7,7 +7,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from common import FORCE_SUFFIX, read_jsonl, append_jsonl, to_number, same, chunk_ends
 
 p = argparse.ArgumentParser()
-p.add_argument("--model", default="deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B")
+p.add_argument("--model", default="Qwen/Qwen3-1.7B")
 p.add_argument("--batch_size", type=int, default=8)
 a = p.parse_args()
 
